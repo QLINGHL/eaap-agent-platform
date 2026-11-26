@@ -12,6 +12,7 @@ from collections import OrderedDict
 import httpx
 
 from . import config
+from .schemaval import validate
 
 
 class ProviderError(Exception):
@@ -262,6 +263,92 @@ class Gateway:
         if self.real is not None:
             return [(self.real, model), (self.mock, "mock-1")]
         return [(self.mock, "mock-1")]
+
+    def chat_structured(self, tenant_id: str, messages: list[dict], model: str,
+                        schema: dict, temperature: float = 0.2,
+                        max_repair_attempts: int = 3) -> dict:
+        """Structured-output call with schema-validation auto-repair (FR-306).
+
+        Asks the provider for a single JSON object matching ``schema``,
+        extracts it with :func:`extract_json` and validates it with
+        :mod:`app.schemaval`. On failure the validation errors (plus the
+        previous bad output) are fed back to the model and it is asked to
+        fix the JSON; this repeats up to ``max_repair_attempts`` times, so
+        at most ``1 + max_repair_attempts`` provider calls are made.
+
+        Usage and cost are summed across all attempts. A provider error
+        (rate limit, unreachable provider) still raises — only a
+        *validation* failure triggers a repair round. When every attempt
+        fails validation the result reports ``valid: False`` with the last
+        errors instead of raising, so the caller can route on it (e.g. a
+        human_review node) rather than failing the whole run.
+        """
+        if not isinstance(schema, dict) or not schema:
+            raise ValueError(
+                "chat_structured requires a non-empty JSON Schema object")
+        max_repair_attempts = max(0, int(max_repair_attempts))
+        schema_text = json.dumps(schema, ensure_ascii=False)
+        current = list(messages) + [{
+            "role": "system",
+            "content": ("Reply with a single JSON object that matches this "
+                        f"JSON Schema: {schema_text}\n"
+                        "Output JSON only, no prose, no markdown fences."),
+        }]
+        total_prompt = total_completion = 0
+        total_cost = 0.0
+        fallback_used = False
+        attempts = 0
+        errors: list[str] = []
+        parsed = None
+        last_raw = ""
+        last_confidence = None
+        last_model = model
+        last_provider = None
+        while True:
+            attempts += 1
+            res = self.chat(tenant_id, current, model, temperature)
+            total_prompt += res["usage"]["prompt_tokens"]
+            total_completion += res["usage"]["completion_tokens"]
+            total_cost += res["cost"]
+            fallback_used = fallback_used or res["fallback_used"]
+            last_raw = res["text"]
+            last_confidence = res["confidence"]
+            last_model = res["model"]
+            last_provider = res["provider"]
+            parsed = extract_json(res["text"])
+            if parsed is None:
+                errors = ["output is not valid JSON"]
+            else:
+                errors = validate(parsed, schema)
+            if not errors:
+                break
+            if attempts > max_repair_attempts:
+                break
+            current = current + [
+                {"role": "assistant", "content": res["text"]},
+                {"role": "user", "content": (
+                    "Your previous reply did not match the required JSON "
+                    "Schema. Validation errors:\n"
+                    + "\n".join(f"- {e}" for e in errors)
+                    + "\nFix the JSON and reply again with a single JSON "
+                      "object that matches the schema. Output JSON only.")},
+            ]
+        return {
+            "data": parsed,
+            "valid": not errors,
+            "errors": errors,
+            "raw_text": last_raw,
+            "attempts": attempts,
+            "repair_attempts": attempts - 1,
+            "confidence": last_confidence,
+            "model": last_model,
+            "provider": last_provider,
+            "fallback_used": fallback_used,
+            "usage": {"prompt_tokens": total_prompt,
+                      "completion_tokens": total_completion,
+                      "total_tokens": total_prompt + total_completion},
+            "cost": round(total_cost, 6),
+        }
 
     def chat(self, tenant_id: str, messages: list[dict], model: str,
              temperature: float = 0.2) -> dict:

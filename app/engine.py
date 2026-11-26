@@ -283,23 +283,44 @@ class _Exec:
                              "content": str(render(cfg["system"], ctx))})
         messages.append({"role": "user",
                          "content": str(render(cfg["prompt"], ctx))})
-        res = gateway().chat(self.tenant, messages, cfg["model"],
-                             float(cfg.get("temperature", 0.2)))
-        output = {
-            "text": res["text"],
-            "confidence": res["confidence"] if res["confidence"] is not None else 0.5,
-            "model": res["model"], "provider": res["provider"],
-            "fallback_used": res["fallback_used"],
-            "usage": res["usage"], "cost": res["cost"],
-        }
-        warnings = scan(res["text"])
+        if isinstance(cfg.get("output_schema"), dict):
+            # FR-306: structured output — validate the reply against the
+            # schema and auto-repair (feed errors back, retry) up to
+            # max_repair_attempts times before giving up with valid=False.
+            res = gateway().chat_structured(
+                self.tenant, messages, cfg["model"], cfg["output_schema"],
+                float(cfg.get("temperature", 0.2)),
+                int(cfg.get("max_repair_attempts", 3)))
+            output = {
+                "text": res["raw_text"],
+                "structured": res["data"],
+                "structured_valid": res["valid"],
+                "repair_attempts": res["repair_attempts"],
+                "validation_errors": res["errors"],
+                "confidence": res["confidence"]
+                    if res["confidence"] is not None else 0.5,
+                "model": res["model"], "provider": res["provider"],
+                "fallback_used": res["fallback_used"],
+                "usage": res["usage"], "cost": res["cost"],
+            }
+        else:
+            res = gateway().chat(self.tenant, messages, cfg["model"],
+                                 float(cfg.get("temperature", 0.2)))
+            output = {
+                "text": res["text"],
+                "confidence": res["confidence"] if res["confidence"] is not None else 0.5,
+                "model": res["model"], "provider": res["provider"],
+                "fallback_used": res["fallback_used"],
+                "usage": res["usage"], "cost": res["cost"],
+            }
+        warnings = scan(output["text"])
         if warnings:
             output["injection_warnings"] = warnings
         db.x("UPDATE runs SET total_tokens = total_tokens + ?,"
              " total_cost = total_cost + ? WHERE id=?",
-             (res["usage"]["total_tokens"], res["cost"], self.run_id))
-        db.add_usage(self.tenant, "tokens", res["usage"]["total_tokens"])
-        db.add_usage(self.tenant, "cost_usd", res["cost"])
+             (output["usage"]["total_tokens"], output["cost"], self.run_id))
+        db.add_usage(self.tenant, "tokens", output["usage"]["total_tokens"])
+        db.add_usage(self.tenant, "cost_usd", output["cost"])
         return output, None
 
     def _node_knowledge_retrieval(self, node, cfg, ctx, state):

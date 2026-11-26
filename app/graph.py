@@ -113,6 +113,18 @@ def validate_graph(spec) -> list[str]:
                 errors.append(f"node '{n['id']}' ({ntype}): missing required config '{req}'")
         if ntype == "condition":
             _check_expr(cfg.get("expr", ""), n["id"], errors)
+        if ntype == "llm":
+            # FR-306: optional structured-output schema must be an object.
+            schema = cfg.get("output_schema")
+            if schema is not None and (not isinstance(schema, dict)
+                                       or not schema):
+                errors.append(f"node '{n['id']}' (llm): output_schema must be"
+                              " a non-empty object")
+            mra = cfg.get("max_repair_attempts")
+            if mra is not None and (isinstance(mra, bool)
+                                    or not isinstance(mra, int) or mra < 0):
+                errors.append(f"node '{n['id']}' (llm): max_repair_attempts"
+                              " must be a non-negative integer")
         if ntype == "loop":
             _check_expr(cfg.get("condition", ""), n["id"], errors)
             mi = cfg.get("max_iterations")

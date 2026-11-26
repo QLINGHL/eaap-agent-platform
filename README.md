@@ -44,7 +44,7 @@ curl -X POST localhost:8077/v1/agents/<agent_id>/runs \
 Tests and live smoke test:
 
 ```bash
-.venv/bin/python -m pytest tests/ -q   # 27 tests
+.venv/bin/python -m pytest tests/ -q   # 98 tests
 bash smoke_test.sh                     # real uvicorn + curl, writes smoke_output.txt
 ```
 
@@ -168,7 +168,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-303 routing & fallback | Implemented | Primary → fallback chain, tested |
 | FR-304 rate limiting | Implemented | Per-tenant token bucket (429-style `RATE_LIMITED`) |
 | FR-305 semantic cache | Implemented | In-memory LRU (normalized-prompt key, tenant-scoped, TTL optional) + hit/miss stats via GET /v1/gateway/cache/stats; env EAAP_CACHE_MAX_SIZE / EAAP_CACHE_TTL_SEC |
-| FR-306 structured output | Partial | JSON extraction helper + schema evaluator; no auto-repair loop |
+| FR-306 structured output | Implemented | `Gateway.chat_structured`: schema validation + auto-repair (errors fed back, max 3 repairs); llm nodes take optional `output_schema` / `max_repair_attempts` config |
 | FR-307 credential handling | Partial | API keys stored hashed; provider keys via env, never logged |
 | FR-308 model canary | Roadmap | |
 | FR-401 tool registry | Implemented | Builtins; custom tools register in code |
