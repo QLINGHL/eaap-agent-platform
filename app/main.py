@@ -83,6 +83,8 @@ class SearchBody(BaseModel):
     query: str
     kb_ids: list[str] | None = None
     top_k: int = 5
+    # None = follow EAAP_RERANK_ENABLED (on by default); True/False forces it.
+    rerank: bool | None = None
 
 
 class ToolBody(BaseModel):
@@ -314,7 +316,8 @@ def search_kb(kb_id: str, body: SearchBody,
               tenant: str = Depends(current_tenant)):
     kb = _kb_or_404(tenant, kb_id)
     ids = body.kb_ids or [kb["id"]]
-    results = knowledge.search(tenant, ids, body.query, body.top_k)
+    results = knowledge.search(tenant, ids, body.query, body.top_k,
+                               rerank=body.rerank)
     return {"results": results}
 
 

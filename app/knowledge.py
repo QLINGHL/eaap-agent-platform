@@ -12,10 +12,18 @@ import math
 import re
 from collections import Counter
 
-from . import db
+from . import config, db
 
 EMBED_DIM = 256
 _TOKEN_RE = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]")
+
+# FR-604 reranking: stage-2 weights for the fused score. Vector cosine and
+# BM25 are min-max normalised over the candidate pool; exact-term hit is the
+# fraction of distinct query tokens appearing verbatim in the chunk.
+RERANK_WEIGHT_VECTOR = 0.5
+RERANK_WEIGHT_BM25 = 0.3
+RERANK_WEIGHT_EXACT = 0.2
+RERANK_CANDIDATE_MULTIPLIER = 2
 
 
 _STOPWORDS = {
@@ -145,9 +153,48 @@ def _bm25_scores(query_tokens: list[str], corpus: list[dict]) -> dict[str, float
     return scores
 
 
+def exact_hit_ratio(query_tokens: list[str], chunk_tokens: list[str]) -> float:
+    """Fraction of distinct query tokens appearing verbatim in the chunk."""
+    distinct = set(query_tokens)
+    if not distinct:
+        return 0.0
+    present = set(chunk_tokens)
+    return len(distinct & present) / len(distinct)
+
+
+def rerank_scores(candidates: list[dict]) -> dict[str, float]:
+    """Stage-2 (FR-604) scores for a candidate pool.
+
+    Each candidate carries ``vector_score``, ``bm25_score`` and
+    ``exact_ratio``. Vector and BM25 are normalised by the pool maximum
+    (0 when the maximum is 0), then combined with the fixed weights.
+    Scores always land in [0, 1]."""
+    if not candidates:
+        return {}
+    max_vec = max(c.get("vector_score", 0.0) for c in candidates) or 0.0
+    max_bm = max(c.get("bm25_score", 0.0) for c in candidates) or 0.0
+    out: dict[str, float] = {}
+    for c in candidates:
+        vec = (c.get("vector_score", 0.0) / max_vec) if max_vec else 0.0
+        bm = (c.get("bm25_score", 0.0) / max_bm) if max_bm else 0.0
+        out[c["chunk_id"]] = (
+            RERANK_WEIGHT_VECTOR * vec
+            + RERANK_WEIGHT_BM25 * bm
+            + RERANK_WEIGHT_EXACT * c.get("exact_ratio", 0.0)
+        )
+    return out
+
+
 def search(tenant_id: str, kb_ids: list[str], query: str, top_k: int = 5,
-           min_vector_score: float = 0.0) -> list[dict]:
-    """Hybrid retrieval with RRF fusion. kb_ids may be ids or names.
+           min_vector_score: float = 0.0, rerank: bool | None = None) -> list[dict]:
+    """Hybrid retrieval with RRF fusion, plus two-stage reranking (FR-604).
+
+    Stage 1 ranks the whole corpus with RRF (vector cosine + BM25) and
+    keeps the best 2*top_k candidates; stage 2 rescores those candidates
+    with normalised vector + BM25 + exact-term hit and truncates to top_k.
+    ``rerank=None`` follows the EAAP_RERANK_ENABLED env switch (on by
+    default); pass True/False to force it on/off for one call. With
+    reranking off the result is exactly the old RRF top_k.
     Chunks whose vector cosine is below min_vector_score are dropped before
     ranking, so off-topic queries can legitimately return nothing."""
     resolved: list[str] = []
@@ -190,6 +237,35 @@ def search(tenant_id: str, kb_ids: list[str], query: str, top_k: int = 5,
         fused[cid] = (1 / (K + vec_ranks[cid]) if cid in vec_ranks else 0) + \
                      (1 / (K + bm_ranks[cid]) if cid in bm_ranks else 0)
     by_chunk = {c["id"]: c for c in corpus}
+    q_tokens = tokenize(query)
+    do_rerank = config.rerank_enabled() if rerank is None else bool(rerank)
+    if do_rerank:
+        # Stage 2: rescore the best 2*top_k stage-1 candidates, keep top_k.
+        # Ties keep stage-1 order (stable sort on the stage-1 ranking).
+        stage1 = sorted(fused.items(), key=lambda kv: -kv[1])
+        pool = stage1[:max(1, RERANK_CANDIDATE_MULTIPLIER * top_k)]
+        candidates = [{
+            "chunk_id": cid,
+            "vector_score": vec_scores.get(cid, 0.0),
+            "bm25_score": bm25.get(cid, 0.0),
+            "exact_ratio": exact_hit_ratio(
+                q_tokens, tokenize(by_chunk[cid]["content"])),
+        } for cid, _ in pool]
+        final = rerank_scores(candidates)
+        stage1_pos = {cid: i for i, (cid, _) in enumerate(stage1)}
+        ranked = sorted(final.items(),
+                        key=lambda kv: (-kv[1], stage1_pos[kv[0]]))
+        out = []
+        for cid, score in ranked[:top_k]:
+            c = by_chunk[cid]
+            out.append({
+                "chunk_id": cid, "doc_id": c["doc_id"], "doc_name": c["doc_name"],
+                "seq": c["seq"], "content": c["content"],
+                "score": round(score, 6),
+                "stage1_score": round(fused[cid], 6),
+                "citation": f"[{c['doc_name']}#{c['seq']}]",
+            })
+        return out
     out = []
     for cid, score in sorted(fused.items(), key=lambda kv: -kv[1])[:top_k]:
         c = by_chunk[cid]

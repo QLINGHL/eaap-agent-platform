@@ -327,9 +327,12 @@ class _Exec:
         query = cfg.get("query")
         query = str(render(query, ctx)) if query else \
             str(ctx["input"].get("question") or ctx["input"].get("query") or "")
+        rerank = cfg.get("rerank")
         results = knowledge.search(self.tenant, list(cfg["kb_ids"]), query,
                                    int(cfg.get("top_k", 5)),
-                                   float(cfg.get("min_score", 0.0)))
+                                   float(cfg.get("min_score", 0.0)),
+                                   rerank=(None if rerank is None
+                                           else bool(rerank)))
         context_text = "\n\n".join(
             f"[{r['doc_name']}#{r['seq']}] {r['content']}" for r in results)
         return {"chunks": results, "context": context_text,

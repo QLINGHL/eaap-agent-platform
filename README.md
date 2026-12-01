@@ -182,7 +182,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-601 doc parsing | Partial | Text/Markdown ingestion; PDF/OCR Roadmap |
 | FR-602 chunking | Implemented | Paragraph-aware with overlap |
 | FR-603 hybrid retrieval | Implemented | Vector + BM25 fused with RRF |
-| FR-604 reranking | Roadmap | |
+| FR-604 reranking | Implemented | Two-stage: RRF top 2×top_k rescored by normalised vector + BM25 + exact-term hit (0.5/0.3/0.2); on by default, off via `rerank` param or env EAAP_RERANK_ENABLED=0 |
 | FR-605 citations | Implemented | `[Doc#chunk]` on every result |
 | FR-606 incremental indexing | Roadmap | |
 | FR-607 permission filtering | Partial | Hard tenant isolation; document-level ACL Roadmap |

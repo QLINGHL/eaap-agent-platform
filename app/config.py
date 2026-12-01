@@ -51,3 +51,10 @@ def tool_breaker_threshold() -> int:
 def tool_breaker_cooldown_sec() -> float:
     """Seconds a tool stays paused after the breaker opens (FR-407)."""
     return float(os.environ.get("EAAP_TOOL_BREAKER_COOLDOWN_SEC", "60"))
+
+
+def rerank_enabled() -> bool:
+    """Two-stage reranking for knowledge.search (FR-604), on by default.
+    Set EAAP_RERANK_ENABLED=0 to fall back to plain RRF ranking."""
+    return os.environ.get("EAAP_RERANK_ENABLED", "1").lower() not in (
+        "0", "false", "no", "off", "")
