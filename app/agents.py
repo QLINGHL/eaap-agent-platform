@@ -1,8 +1,53 @@
 """Agent lifecycle: create, draft, validate, publish (immutable versions,
 FR-106). Publishing re-validates the graph — invalid graphs cannot publish.
+FR-906: publishing can take an optional regression gate — two eval runs are
+compared first, and a regressed candidate cannot publish.
 """
-from . import db
+from . import db, evals
 from .graph import assert_valid, validate_graph
+
+
+class RegressionGateError(Exception):
+    """Raised when the FR-906 regression gate blocks a publish."""
+
+    def __init__(self, message: str, comparison: dict):
+        super().__init__(message)
+        self.comparison = comparison
+
+
+class RegressionGateConfigError(ValueError):
+    """Raised when the gate parameters themselves are unusable
+    (missing eval id, eval belongs to another agent, bad threshold)."""
+
+
+def check_regression_gate(tenant_id: str, baseline_eval_id: str,
+                          candidate_eval_id: str,
+                          max_pass_rate_drop: float = 0.05
+                          ) -> tuple[list[str], dict]:
+    """Compare baseline vs candidate eval runs.
+
+    Returns (reasons, comparison): reasons is empty when the candidate may
+    publish. A publish is blocked when the pass rate drops more than the
+    threshold, or when any case that passed in the baseline now fails —
+    even if the drop itself is within the threshold.
+    """
+    comparison = evals.compare_evals(tenant_id, baseline_eval_id,
+                                     candidate_eval_id)
+    baseline_rate = comparison["a"]["metrics"].get("pass_rate") or 0
+    candidate_rate = comparison["b"]["metrics"].get("pass_rate") or 0
+    drop = round(baseline_rate - candidate_rate, 4)
+    regressions = [f for f in comparison["case_flips"]
+                   if f["a_passed"] and not f["b_passed"]]
+    reasons = []
+    if drop > max_pass_rate_drop:
+        reasons.append(
+            f"pass_rate dropped {drop:.4f} (baseline {baseline_rate}, "
+            f"candidate {candidate_rate}) > max {max_pass_rate_drop}")
+    if regressions:
+        reasons.append(
+            f"{len(regressions)} previously passing case(s) now fail: "
+            f"{[f['case_idx'] for f in regressions]}")
+    return reasons, comparison
 
 
 def create_agent(tenant_id: str, name: str, description: str = "") -> dict:
@@ -54,13 +99,50 @@ def validate_draft(tenant_id: str, agent_id: str) -> list[str]:
     return validate_graph(agent["draft_spec"])
 
 
-def publish(tenant_id: str, agent_id: str, changelog: str = "") -> dict:
+def publish(tenant_id: str, agent_id: str, changelog: str = "",
+            gate: dict | None = None) -> dict:
+    """Publish the draft as a new immutable version.
+
+    gate (optional, FR-906): {"baseline_eval_id", "candidate_eval_id",
+    "max_pass_rate_drop" (default 0.05)}. When given, the two eval runs are
+    compared first; a regressed candidate is refused with
+    RegressionGateError and no version is created. Without a gate the
+    behaviour is unchanged.
+    """
     agent = get_agent(tenant_id, agent_id)
     if agent is None:
         raise ValueError("agent not found")
     if agent["draft_spec"] is None:
         raise ValueError("agent has no draft graph to publish")
     assert_valid(agent["draft_spec"])  # raises GraphValidationError
+    if gate is not None:
+        baseline_id = gate.get("baseline_eval_id")
+        candidate_id = gate.get("candidate_eval_id")
+        if not baseline_id or not candidate_id:
+            raise RegressionGateConfigError(
+                "regression gate needs baseline_eval_id and"
+                " candidate_eval_id")
+        max_drop = gate.get("max_pass_rate_drop", 0.05)
+        if not isinstance(max_drop, (int, float)) or not 0 <= max_drop <= 1:
+            raise RegressionGateConfigError(
+                "max_pass_rate_drop must be between 0 and 1")
+        for eval_id in (baseline_id, candidate_id):
+            ev = evals.get_eval(tenant_id, eval_id)
+            if ev is None:
+                raise RegressionGateConfigError(
+                    f"eval run not found: {eval_id}")
+            if ev.get("agent_id") != agent_id:
+                raise RegressionGateConfigError(
+                    "regression gate eval runs must belong to this agent")
+        reasons, comparison = check_regression_gate(
+            tenant_id, baseline_id, candidate_id, max_drop)
+        if reasons:
+            db.audit(tenant_id, "api", "agent.publish_blocked",
+                     f"agent:{agent_id}",
+                     {"reasons": reasons, "comparison": comparison,
+                      "baseline_eval_id": baseline_id,
+                      "candidate_eval_id": candidate_id})
+            raise RegressionGateError("; ".join(reasons), comparison)
     last = db.q1("SELECT COALESCE(MAX(version),0) AS v FROM agent_versions"
                  " WHERE agent_id=?", (agent_id,))
     version_no = (last["v"] if last else 0) + 1

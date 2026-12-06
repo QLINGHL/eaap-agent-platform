@@ -101,7 +101,9 @@ scoped by tenant.
 `not_contains`, `regex`, `json_schema`) are re-run in batch against any
 published agent version; reports include pass rate, average latency and
 token cost, and two eval runs can be diffed (metric deltas + per-case pass
-flips) — the data you need for a regression gate.
+flips). Passing both eval run ids to publish turns the diff into a
+regression gate (FR-906): a candidate that drops pass rate past the
+threshold, or flips any previously passing case to fail, cannot publish.
 
 **Extras (innovation).** A built-in HTML trace viewer (`GET /ui/runs/{id}`)
 and a prompt-injection guard that flags suspicious tool arguments / LLM
@@ -124,7 +126,7 @@ output in the audit log and on node outputs.
 | POST | `/v1/agents` | Create agent |
 | PUT | `/v1/agents/{id}/draft` | Save draft graph (DSL) |
 | POST | `/v1/agents/{id}/validate` | Validate draft graph |
-| POST | `/v1/agents/{id}/publish` | Publish immutable version (validates first) |
+| POST | `/v1/agents/{id}/publish` | Publish immutable version (validates first; optional FR-906 regression gate via `baseline_eval_id` + `candidate_eval_id` + `max_pass_rate_drop`, default 0.05) |
 | POST | `/v1/agents/{id}/runs` | Create + start run |
 | GET | `/v1/runs/{run_id}` | Run state and result |
 | POST | `/v1/runs/{run_id}/cancel` | Cancel a run |
@@ -197,7 +199,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-903 evaluators | Partial | Rule evaluators done; LLM-as-judge / human labels Roadmap |
 | FR-904 batch re-runs | Implemented | Synchronous batch over any version |
 | FR-905 version comparison | Implemented | Metric deltas + per-case flips |
-| FR-906 regression gate | Partial | Compare API exists; publish is not blocked by it yet |
+| FR-906 regression gate | Implemented | `POST /v1/agents/{id}/publish` takes optional `baseline_eval_id` + `candidate_eval_id` + `max_pass_rate_drop` (default 0.05): publish is refused (422 `REGRESSION_GATE`, audit `agent.publish_blocked`) when pass rate drops more than the threshold or any previously passing case now fails; without gate fields behaviour is unchanged |
 | FR-907 alerting | Roadmap | |
 | FR-1001 multi-tenancy | Implemented | tenant_id enforced on every query; isolation tested |
 | FR-1002 RBAC | Partial | Approval roles recorded; full permission matrix Roadmap |

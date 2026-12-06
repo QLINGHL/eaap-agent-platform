@@ -62,6 +62,10 @@ class DraftBody(BaseModel):
 
 class PublishBody(BaseModel):
     changelog: str = ""
+    # FR-906 regression gate: both eval ids must be given together.
+    baseline_eval_id: str | None = None
+    candidate_eval_id: str | None = None
+    max_pass_rate_drop: float = 0.05
 
 
 class RunBody(BaseModel):
@@ -175,8 +179,22 @@ def validate_agent(agent_id: str, tenant: str = Depends(current_tenant)):
 @app.post("/v1/agents/{agent_id}/publish")
 def publish_agent(agent_id: str, body: PublishBody,
                   tenant: str = Depends(current_tenant)):
+    gate = None
+    if body.baseline_eval_id is not None or body.candidate_eval_id is not None:
+        if not body.baseline_eval_id or not body.candidate_eval_id:
+            err("regression gate needs both baseline_eval_id and"
+                " candidate_eval_id", 400, "REGRESSION_GATE_INCOMPLETE")
+        gate = {"baseline_eval_id": body.baseline_eval_id,
+                "candidate_eval_id": body.candidate_eval_id,
+                "max_pass_rate_drop": body.max_pass_rate_drop}
     try:
-        return agents_mod.publish(tenant, agent_id, body.changelog)
+        return agents_mod.publish(tenant, agent_id, body.changelog, gate=gate)
+    except agents_mod.RegressionGateError as e:
+        raise HTTPException(422, detail={"code": "REGRESSION_GATE",
+                                         "message": str(e),
+                                         "comparison": e.comparison})
+    except agents_mod.RegressionGateConfigError as e:
+        err(str(e), 400, "REGRESSION_GATE_CONFIG")
     except GraphValidationError as e:
         raise HTTPException(422, detail={"code": "GRAPH_INVALID",
                                          "message": "graph validation failed",
