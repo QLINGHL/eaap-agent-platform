@@ -138,7 +138,8 @@ output in the audit log and on node outputs.
 | GET/POST | `/v1/tools` | Tool registry / direct tool invocation |
 | POST | `/v1/evals/datasets`, `/v1/evals/runs` | Eval datasets and batch runs |
 | GET | `/v1/evals/runs/{id}`, `/v1/evals/compare?a=&b=` | Eval report and version diff |
-| GET | `/v1/usage` | Tenant token/cost usage |
+| GET | `/v1/usage` | Tenant token/cost usage (includes `budget` status) |
+| PUT/GET | `/v1/tenants/me/budget` | Set / read the tenant's monthly LLM spend budget (`budget_usd`, `mode` block/warn) |
 
 ## FR coverage
 
@@ -210,7 +211,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-1007 audit log | Implemented | Append-only with SHA-256 hash chain |
 | FR-1101 token metering | Implemented | Per run/node/model, aggregated in `/v1/usage` |
 | FR-1102 cost attribution | Partial | Tenant → run → node; agent/version rollups Roadmap |
-| FR-1103 budgets & quotas | Partial | Rate limiting done; budget stop policies Roadmap |
+| FR-1103 budgets & quotas | Partial | Rate limiting done; budget stop policies done — monthly USD budget per tenant (`PUT/GET /v1/tenants/me/budget`), `block` refuses new runs over budget (402 `BUDGET_EXCEEDED`, audit `budget.exceeded`), `warn` lets runs through and audits `budget.warning`; hard quotas Roadmap |
 | FR-1104 billing export | Roadmap | |
 | FR-1201–1205 environments/ops | Roadmap | Single-service deployment; SQLite backup = file copy |
 | FR-1301 REST API | Implemented | This service |

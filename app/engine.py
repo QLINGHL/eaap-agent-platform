@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import config, db, knowledge, tools as tools_mod
+from . import budgets, config, db, knowledge, tools as tools_mod
 from . import webhooks
 from .expr import ExprError, evaluate, render
 from .guard import scan
@@ -78,6 +78,9 @@ def create_run(tenant_id: str, agent_id: str, input_data: dict,
             raise ValueError("agent has no published version")
         version = db.q1("SELECT * FROM agent_versions WHERE id=?",
                         (agent["current_version_id"],))
+    # FR-1103: refuse new runs once the tenant's monthly spend budget
+    # is exceeded (block mode); warn mode only audits and lets it pass.
+    budgets.enforce_budget(tenant_id)
     run_id = db.new_id("run")
     db.x("INSERT INTO runs (id, tenant_id, agent_id, version_id, graph_spec,"
          " status, input, trace_id, hitl_mode, created_at)"

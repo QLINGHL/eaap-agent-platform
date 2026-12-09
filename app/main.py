@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import agents as agents_mod
-from . import db, engine, evals, knowledge, webhooks
+from . import budgets, db, engine, evals, knowledge, webhooks
 from .graph import GraphValidationError
 from .tools import list_tools
 
@@ -66,6 +66,11 @@ class PublishBody(BaseModel):
     baseline_eval_id: str | None = None
     candidate_eval_id: str | None = None
     max_pass_rate_drop: float = 0.05
+
+
+class BudgetBody(BaseModel):
+    budget_usd: float
+    mode: str = "block"
 
 
 class RunBody(BaseModel):
@@ -211,6 +216,10 @@ def create_run(agent_id: str, body: RunBody,
     try:
         run = engine.create_run(tenant, agent_id, body.input,
                                 version_id=body.version_id)
+    except budgets.BudgetExceededError as e:
+        raise HTTPException(402, detail={"code": "BUDGET_EXCEEDED",
+                                         "message": str(e),
+                                         "budget": e.status})
     except ValueError as e:
         err(str(e), 400, "RUN_CREATE_FAILED")
     engine.start_run_async(run["id"])
@@ -454,7 +463,33 @@ def usage(tenant: str = Depends(current_tenant)):
     runs = db.q1("SELECT COUNT(*) AS n FROM runs WHERE tenant_id=?",
                  (tenant,))
     return {"tenant_id": tenant, "totals": totals,
-            "runs": runs["n"] if runs else 0}
+            "runs": runs["n"] if runs else 0,
+            "budget": budgets.budget_status(tenant)}
+
+
+@app.put("/v1/tenants/me/budget")
+def set_tenant_budget(body: BudgetBody,
+                      tenant: str = Depends(current_tenant)):
+    """FR-1103: set the tenant's monthly LLM spend budget (USD).
+
+    mode "block" (default) refuses new runs once the budget is exceeded;
+    mode "warn" lets runs through and only writes a budget.warning audit
+    event."""
+    try:
+        return budgets.set_budget(tenant, body.budget_usd, body.mode)
+    except budgets.BudgetError as e:
+        err(str(e), 400, "BUDGET_INVALID")
+
+
+@app.get("/v1/tenants/me/budget")
+def get_tenant_budget(tenant: str = Depends(current_tenant)):
+    """FR-1103: current budget + month-to-date spend, or budget_usd None
+    when the tenant has not set a budget."""
+    status = budgets.budget_status(tenant)
+    if status is None:
+        return {"budget_usd": None, "mode": None, "spent": 0.0,
+                "remaining": None, "over": False}
+    return status
 
 
 # ------------------------------------------------- trace viewer (extra) ----

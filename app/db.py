@@ -160,6 +160,10 @@ CREATE TABLE IF NOT EXISTS quota_usage (
     tenant_id TEXT NOT NULL, period TEXT NOT NULL, metric TEXT NOT NULL,
     used REAL DEFAULT 0, PRIMARY KEY (tenant_id, period, metric)
 );
+CREATE TABLE IF NOT EXISTS tenant_budgets (
+    tenant_id TEXT PRIMARY KEY, budget_usd REAL NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'block', updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS webhook_endpoints (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, url TEXT NOT NULL,
     events TEXT DEFAULT '[]', active INTEGER DEFAULT 1,
