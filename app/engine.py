@@ -8,6 +8,10 @@ graph DSL.
   decision is recorded, then resume from the checkpoint. A node config
   timeout_seconds auto-rejects the approval once it expires (FR-803);
   the parked run then proceeds down its rejected branch on resume.
+- Debug breakpoints (FR-105): create_run(breakpoints=[node_id, ...])
+  parks the run in waiting_approval BEFORE the named node executes;
+  resume_run() lets that one arrival through (a loop revisiting the
+  node pauses again). Single-stepping is still Roadmap.
 - loop nodes implement controlled iteration; parallel nodes run branch
   chains concurrently and join.
 """
@@ -62,8 +66,35 @@ def emit(run_id: str, type_: str, payload: dict | None = None) -> None:
 
 # ------------------------------------------------------------------- runs --
 
+def _validate_breakpoints(breakpoints, spec: dict) -> list[str]:
+    """FR-105: normalise + validate debug breakpoints against the graph.
+
+    None/[] means no breakpoints (behaviour unchanged). Anything that is
+    not a list of node-id strings, or names a node the graph does not
+    have, is rejected before the run is created — a typo'd breakpoint
+    must fail loudly instead of silently never pausing."""
+    if breakpoints is None:
+        return []
+    if isinstance(breakpoints, (str, bytes)) \
+            or not isinstance(breakpoints, (list, tuple)):
+        raise ValueError("breakpoints must be a list of node ids")
+    known = {n["id"] for n in spec.get("nodes", [])}
+    cleaned: list[str] = []
+    for bp in breakpoints:
+        if not isinstance(bp, str) or not bp.strip():
+            raise ValueError("breakpoints must be a list of node ids")
+        if bp not in cleaned:
+            cleaned.append(bp)
+    unknown = [bp for bp in cleaned if bp not in known]
+    if unknown:
+        raise ValueError(
+            f"unknown breakpoint node id(s): {', '.join(unknown)}")
+    return cleaned
+
+
 def create_run(tenant_id: str, agent_id: str, input_data: dict,
-               version_id: str | None = None, hitl_mode: str = "pause") -> dict:
+               version_id: str | None = None, hitl_mode: str = "pause",
+               breakpoints: list[str] | None = None) -> dict:
     agent = db.q1("SELECT * FROM agents WHERE id=? AND tenant_id=?",
                   (agent_id, tenant_id))
     if agent is None:
@@ -78,18 +109,23 @@ def create_run(tenant_id: str, agent_id: str, input_data: dict,
             raise ValueError("agent has no published version")
         version = db.q1("SELECT * FROM agent_versions WHERE id=?",
                         (agent["current_version_id"],))
+    # FR-105: validate breakpoints against this version's graph before
+    # anything else, so a bad node id never creates a run.
+    bp_list = _validate_breakpoints(
+        breakpoints, db.jload(version["graph_spec"], {}) or {})
     # FR-1103: refuse new runs once the tenant's monthly spend budget
     # is exceeded (block mode); warn mode only audits and lets it pass.
     budgets.enforce_budget(tenant_id)
     run_id = db.new_id("run")
     db.x("INSERT INTO runs (id, tenant_id, agent_id, version_id, graph_spec,"
-         " status, input, trace_id, hitl_mode, created_at)"
-         " VALUES (?,?,?,?,?,?,?,?,?,?)",
+         " status, input, trace_id, hitl_mode, breakpoints, created_at)"
+         " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
          (run_id, tenant_id, agent_id, version["id"], version["graph_spec"],
           "queued", db.jdump(input_data or {}), db.new_id("trace"),
-          hitl_mode, db.now_ts()))
+          hitl_mode, db.jdump(bp_list), db.now_ts()))
     db.audit(tenant_id, "api", "run.created", f"run:{run_id}",
-             {"agent_id": agent_id, "version_id": version["id"]})
+             {"agent_id": agent_id, "version_id": version["id"],
+              "breakpoints": bp_list})
     return get_run(tenant_id, run_id)
 
 
@@ -101,6 +137,7 @@ def get_run(tenant_id: str, run_id: str) -> dict | None:
     run = dict(row)
     run["input"] = db.jload(run["input"], {})
     run["output"] = db.jload(run["output"])
+    run["breakpoints"] = db.jload(run.get("breakpoints"), []) or []
     run.pop("graph_spec", None)
     return run
 
@@ -460,6 +497,12 @@ class _PauseApproval(Exception):
         self.approval_id = approval_id
 
 
+class _PauseBreakpoint(Exception):
+    """FR-105: run parked before a breakpoint node; resume continues."""
+    def __init__(self, node_id: str):
+        self.node_id = node_id
+
+
 # --------------------------------------------------------------- execution --
 
 def execute_run(run_id: str, crash_after: int | None = None) -> dict:
@@ -476,6 +519,11 @@ def execute_run(run_id: str, crash_after: int | None = None) -> dict:
     db.x("UPDATE runs SET status='running', started_at=COALESCE(started_at,?)"
          " WHERE id=?", (db.now_ts(), run_id))
     state = _load_state(run_id, spec, db.jload(run_row["input"], {}))
+    try:
+        bp_raw = run_row["breakpoints"]
+    except (IndexError, KeyError):  # pre-FR-105 database, not yet migrated
+        bp_raw = "[]"
+    breakpoint_ids = set(db.jload(bp_raw, []) or [])
     if first_start:
         emit(run_id, "run.started", {"trace_id": run_row["trace_id"]})
     ctx = state["ctx"]
@@ -491,6 +539,25 @@ def execute_run(run_id: str, crash_after: int | None = None) -> dict:
                 webhooks.deliver_run_event(tenant, run_id, "run.cancelled", {})
                 return get_run(tenant, run_id)
             node = ex.nodes[state["pc"]]
+            # FR-105 debug breakpoint: park BEFORE the node executes,
+            # reusing the HITL pause status so resume_run / the resume
+            # endpoint continue it. breakpoint_pass (persisted in the
+            # checkpoint at hit time) lets the resumed arrival through
+            # exactly once; a loop revisiting the node pauses again.
+            if node["id"] in breakpoint_ids:
+                if state.get("breakpoint_pass") == node["id"]:
+                    state.pop("breakpoint_pass", None)
+                else:
+                    state["breakpoint_pass"] = node["id"]
+                    db.x("UPDATE runs SET status='waiting_approval'"
+                         " WHERE id=?", (run_id,))
+                    _save_checkpoint(run_id, state)
+                    emit(run_id, "breakpoint.hit",
+                         {"node_id": node["id"],
+                          "node_type": node["type"]})
+                    db.audit(tenant, "engine", "run.breakpoint_hit",
+                             f"run:{run_id}", {"node_id": node["id"]})
+                    raise _PauseBreakpoint(node["id"])
             if node["type"] == "end":
                 output, _ = ex.execute_node(node, ctx, state)
                 state["pc"] = None
@@ -522,7 +589,7 @@ def execute_run(run_id: str, crash_after: int | None = None) -> dict:
             completed_this_call += 1
             if crash_after and completed_this_call >= crash_after:
                 raise SimulatedCrash()
-    except _PauseApproval:
+    except (_PauseApproval, _PauseBreakpoint):
         return get_run(tenant, run_id)
     except SimulatedCrash:
         # Worker "killed": status stays 'running', checkpoint is durable,
@@ -615,6 +682,9 @@ def resume_run(tenant_id: str, run_id: str, sync: bool = False) -> dict:
                         " status='pending'", (run_id,))
         if pending:
             raise ValueError("approval still pending; record a decision first")
+        # No pending approval: the run is parked at an FR-105 debug
+        # breakpoint (or its approval was just decided/expired), so
+        # resuming simply continues from the checkpoint.
     if sync:
         return execute_run(run_id)
     start_run_async(run_id)

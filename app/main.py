@@ -77,6 +77,9 @@ class RunBody(BaseModel):
     input: dict = {}
     version_id: str | None = None
     stream: bool = False
+    # FR-105 debug breakpoints: node ids to pause before (waiting_approval,
+    # continue via POST /v1/runs/{id}/resume). Unknown ids are rejected.
+    breakpoints: list[str] | None = None
 
 
 class KBBody(BaseModel):
@@ -215,7 +218,8 @@ def create_run(agent_id: str, body: RunBody,
                tenant: str = Depends(current_tenant)):
     try:
         run = engine.create_run(tenant, agent_id, body.input,
-                                version_id=body.version_id)
+                                version_id=body.version_id,
+                                breakpoints=body.breakpoints)
     except budgets.BudgetExceededError as e:
         raise HTTPException(402, detail={"code": "BUDGET_EXCEEDED",
                                          "message": str(e),

@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS runs (
     input TEXT DEFAULT '{}', output TEXT, total_tokens INTEGER DEFAULT 0,
     total_cost REAL DEFAULT 0, trace_id TEXT NOT NULL, error TEXT,
     cancel_requested INTEGER DEFAULT 0, hitl_mode TEXT DEFAULT 'pause',
+    breakpoints TEXT DEFAULT '[]',
     created_at REAL NOT NULL, started_at REAL, ended_at REAL
 );
 CREATE TABLE IF NOT EXISTS node_executions (
@@ -185,6 +186,13 @@ CREATE INDEX IF NOT EXISTS idx_ev_run ON run_events(run_id, id);
 def init_db() -> None:
     with _lock:
         conn().executescript(SCHEMA)
+        # Migration for databases created before FR-105 breakpoints:
+        # CREATE TABLE IF NOT EXISTS never adds columns to an old table.
+        cols = {row[1] for row in
+                conn().execute("PRAGMA table_info(runs)").fetchall()}
+        if "breakpoints" not in cols:
+            conn().execute(
+                "ALTER TABLE runs ADD COLUMN breakpoints TEXT DEFAULT '[]'")
         conn().commit()
 
 

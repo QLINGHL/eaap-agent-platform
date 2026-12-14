@@ -91,6 +91,14 @@ config `timeout_seconds` auto-rejects the approval once it expires
 (`POST /v1/approvals/expire` sweep, or lazily on resume); a late human
 decision on an expired approval is refused.
 
+**Debug breakpoints (FR-105).** Pass `breakpoints: ["<node_id>", ...]`
+when creating a run and it parks in `waiting_approval` *before* the
+named node executes (checkpoint saved, `breakpoint.hit` event in the
+trace, no approval record created). `POST /v1/runs/{id}/resume`
+continues through that node; a loop revisiting it pauses again.
+Unknown node ids are rejected at creation (400) instead of silently
+never pausing. Single-stepping is still Roadmap.
+
 **Knowledge.** Documents are chunked with overlap and embedded with a
 deterministic hashed bag-of-words embedder (offline; swappable). Retrieval
 fuses vector cosine and BM25 rankings with Reciprocal Rank Fusion, returns
@@ -127,7 +135,7 @@ output in the audit log and on node outputs.
 | PUT | `/v1/agents/{id}/draft` | Save draft graph (DSL) |
 | POST | `/v1/agents/{id}/validate` | Validate draft graph |
 | POST | `/v1/agents/{id}/publish` | Publish immutable version (validates first; optional FR-906 regression gate via `baseline_eval_id` + `candidate_eval_id` + `max_pass_rate_drop`, default 0.05) |
-| POST | `/v1/agents/{id}/runs` | Create + start run |
+| POST | `/v1/agents/{id}/runs` | Create + start run (optional `breakpoints`: node ids to pause before, FR-105) |
 | GET | `/v1/runs/{run_id}` | Run state and result |
 | POST | `/v1/runs/{run_id}/cancel` | Cancel a run |
 | POST | `/v1/runs/{run_id}/resume` | Resume from last checkpoint |
@@ -152,7 +160,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-102 node types | Implemented | 11 of 12 types; sub-graph node is Roadmap (FR-207) |
 | FR-103 graph validation | Implemented | Cycle/orphan/config checks; invalid graphs cannot publish |
 | FR-104 variables & expressions | Implemented | Sandboxed expression subset, typed templates |
-| FR-105 real-time debugging | Partial | Full trace/events/checkpoints; no breakpoints or step-into |
+| FR-105 real-time debugging | Partial | Full trace/events/checkpoints + debug breakpoints (`breakpoints` on run creation pauses before the named node in `waiting_approval`, `breakpoint.hit` event, resume continues; unknown node ids rejected); step-into still Roadmap |
 | FR-106 versioning | Implemented | Immutable versions; any version runnable by id |
 | FR-107 collaboration | Roadmap | |
 | FR-108 DSL import/export | Partial | Graph is JSON DSL via API; Git sync Roadmap |
