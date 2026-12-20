@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import agents as agents_mod
-from . import budgets, db, engine, evals, knowledge, webhooks
+from . import budgets, db, engine, evals, knowledge, modeltags, webhooks
 from .graph import GraphValidationError
 from .tools import list_tools
 
@@ -146,6 +146,14 @@ def health():
 def gateway_cache_stats(tenant: str = Depends(current_tenant)):
     """FR-305 semantic-cache hit/miss statistics (counts only, no prompts)."""
     return engine.gateway().cache_stats()
+
+
+@app.get("/v1/gateway/models")
+def gateway_models(tenant: str = Depends(current_tenant)):
+    """FR-302 model capability-tag registry (built-in table merged with
+    the EAAP_MODEL_TAGS environment override)."""
+    return {"known_tags": sorted(modeltags.KNOWN_TAGS),
+            "models": modeltags.registry()}
 
 
 @app.post("/v1/agents")

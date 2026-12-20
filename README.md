@@ -44,7 +44,7 @@ curl -X POST localhost:8077/v1/agents/<agent_id>/runs \
 Tests and live smoke test:
 
 ```bash
-.venv/bin/python -m pytest tests/ -q   # 98 tests
+.venv/bin/python -m pytest tests/ -q   # 144 tests
 bash smoke_test.sh                     # real uvicorn + curl, writes smoke_output.txt
 ```
 
@@ -61,6 +61,8 @@ app/
   engine.py     Runtime: persistent state machine, checkpoints, HITL, parallel
   providers.py  Model gateway: provider abstraction, fallback chain, token
                 bucket rate limit, token counting + cost estimation
+  modeltags.py  Model capability tags (FR-302): registry + env override,
+                required_tags checks at publish and gateway routing
   tools.py      Tool registry: JSON-Schema arg validation, redacted audit
   knowledge.py  KB ingestion, chunking, hybrid retrieval (vector + BM25, RRF)
   evals.py      Datasets, rule evaluators, batch re-runs, version comparison
@@ -98,6 +100,16 @@ trace, no approval record created). `POST /v1/runs/{id}/resume`
 continues through that node; a loop revisiting it pauses again.
 Unknown node ids are rejected at creation (400) instead of silently
 never pausing. Single-stepping is still Roadmap.
+
+**Capability tags (FR-302).** Every registered model declares what it can
+do (`vision`, `tools`, `json`, `long-context`, `streaming`, `reasoning`,
+`audio`; built-in table in `app/modeltags.py`, per-model override via the
+`EAAP_MODEL_TAGS` JSON env var, readable at `GET /v1/gateway/models`). An
+`llm` node may declare `required_tags: ["vision"]`; publishing is refused
+when the node's model lacks a required tag, gateway routing refuses again
+at call time (`CAPABILITY_MISSING`, naming the missing tags), and fallback
+never silently downgrades to a model without the capability. Nodes that
+declare nothing behave exactly as before.
 
 **Knowledge.** Documents are chunked with overlap and embedded with a
 deterministic hashed bag-of-words embedder (offline; swappable). Retrieval
@@ -146,6 +158,7 @@ output in the audit log and on node outputs.
 | GET/POST | `/v1/tools` | Tool registry / direct tool invocation |
 | POST | `/v1/evals/datasets`, `/v1/evals/runs` | Eval datasets and batch runs |
 | GET | `/v1/evals/runs/{id}`, `/v1/evals/compare?a=&b=` | Eval report and version diff |
+| GET | `/v1/gateway/models` | Model capability-tag registry (FR-302; built-in table + `EAAP_MODEL_TAGS` override) |
 | GET | `/v1/usage` | Tenant token/cost usage (includes `budget` status) |
 | PUT/GET | `/v1/tenants/me/budget` | Set / read the tenant's monthly LLM spend budget (`budget_usd`, `mode` block/warn) |
 
@@ -175,7 +188,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-208 scheduling fairness | Roadmap | |
 | FR-209 long runs | Partial | Durable state machine; not soak-tested for 7 days |
 | FR-301 providers | Partial | OpenAI-compatible + mock; native Anthropic/domestic protocols Roadmap |
-| FR-302 capability tags | Roadmap | |
+| FR-302 capability tags | Partial | Model registry (`app/modeltags.py`: vision/tools/json/long-context/streaming/reasoning/audio; env `EAAP_MODEL_TAGS` JSON override replaces a model's tag set, malformed config fails loudly); llm nodes declare `required_tags` — publish validation and gateway routing refuse a model missing a required tag, naming it (`CAPABILITY_MISSING`), fallback never downgrades to an incapable model, unknown tag names rejected; registry readable via `GET /v1/gateway/models`; per-tenant tag policy Roadmap |
 | FR-303 routing & fallback | Implemented | Primary → fallback chain, tested |
 | FR-304 rate limiting | Implemented | Per-tenant token bucket (429-style `RATE_LIMITED`) |
 | FR-305 semantic cache | Implemented | In-memory LRU (normalized-prompt key, tenant-scoped, TTL optional) + hit/miss stats via GET /v1/gateway/cache/stats; env EAAP_CACHE_MAX_SIZE / EAAP_CACHE_TTL_SEC |

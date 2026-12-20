@@ -21,6 +21,12 @@ def llm_model() -> str:
     return os.environ.get("EAAP_LLM_MODEL", "gpt-4o-mini")
 
 
+def model_tags_env() -> str:
+    """Raw EAAP_MODEL_TAGS override (FR-302): JSON {model: [tags, ...]},
+    parsed and validated by app.modeltags. Empty = built-in registry."""
+    return os.environ.get("EAAP_MODEL_TAGS", "")
+
+
 def rate_limit_capacity() -> int:
     return int(os.environ.get("EAAP_RATE_LIMIT_CAPACITY", "30"))
 

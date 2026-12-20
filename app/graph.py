@@ -8,6 +8,8 @@ Cycle rule: a cycle is legal only if it passes through a `loop` node
 """
 import ast
 
+from . import modeltags
+
 NODE_TYPES = {
     "start", "end", "llm", "knowledge_retrieval", "tool", "condition",
     "code", "human_review", "variable_assign", "http_request",
@@ -125,6 +127,23 @@ def validate_graph(spec) -> list[str]:
                                     or not isinstance(mra, int) or mra < 0):
                 errors.append(f"node '{n['id']}' (llm): max_repair_attempts"
                               " must be a non-negative integer")
+            # FR-302: optional required_tags must name known capability
+            # tags, and the node's model must actually carry all of them —
+            # a vision node pinned to a text-only model cannot publish.
+            required_tags = cfg.get("required_tags")
+            if required_tags is not None:
+                tag_errors = modeltags.validate_tags(
+                    required_tags,
+                    where=f"node '{n['id']}' (llm) required_tags")
+                errors.extend(tag_errors)
+                model = cfg.get("model")
+                if not tag_errors and isinstance(model, str) and model:
+                    missing = modeltags.missing_tags(model, required_tags)
+                    if missing:
+                        errors.append(
+                            f"node '{n['id']}' (llm): model '{model}' is"
+                            " missing required capability tag(s): "
+                            + ", ".join(missing))
         if ntype == "loop":
             _check_expr(cfg.get("condition", ""), n["id"], errors)
             mi = cfg.get("max_iterations")

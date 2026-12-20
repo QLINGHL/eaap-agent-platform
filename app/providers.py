@@ -1,5 +1,6 @@
-"""Model gateway (FR-301/303/304/305/306): provider abstraction, a deterministic
-offline mock provider, an OpenAI-compatible provider, primary→fallback chain,
+"""Model gateway (FR-301/302/303/304/305/306): provider abstraction, a
+deterministic offline mock provider, an OpenAI-compatible provider,
+primary→fallback chain, capability-tag routing checks (FR-302),
 per-tenant token-bucket rate limiting, token counting and cost estimation,
 and an in-memory semantic cache (FR-305).
 """
@@ -11,7 +12,7 @@ from collections import OrderedDict
 
 import httpx
 
-from . import config
+from . import config, modeltags
 from .schemaval import validate
 
 
@@ -266,7 +267,8 @@ class Gateway:
 
     def chat_structured(self, tenant_id: str, messages: list[dict], model: str,
                         schema: dict, temperature: float = 0.2,
-                        max_repair_attempts: int = 3) -> dict:
+                        max_repair_attempts: int = 3,
+                        required_tags: list[str] | None = None) -> dict:
         """Structured-output call with schema-validation auto-repair (FR-306).
 
         Asks the provider for a single JSON object matching ``schema``,
@@ -306,7 +308,8 @@ class Gateway:
         last_provider = None
         while True:
             attempts += 1
-            res = self.chat(tenant_id, current, model, temperature)
+            res = self.chat(tenant_id, current, model, temperature,
+                            required_tags=required_tags)
             total_prompt += res["usage"]["prompt_tokens"]
             total_completion += res["usage"]["completion_tokens"]
             total_cost += res["cost"]
@@ -351,7 +354,18 @@ class Gateway:
         }
 
     def chat(self, tenant_id: str, messages: list[dict], model: str,
-             temperature: float = 0.2) -> dict:
+             temperature: float = 0.2,
+             required_tags: list[str] | None = None) -> dict:
+        # FR-302 capability check first — before the cache, so a cached
+        # reply is never served to a request the model is not capable of,
+        # and before the rate-limit bucket, so a doomed call costs nothing.
+        # Unknown tag names are a config error (ValueError); a registered
+        # model missing required tags is refused, naming what is missing.
+        try:
+            modeltags.check_model(model, required_tags)
+        except modeltags.CapabilityError as e:
+            raise ProviderError(str(e), code="CAPABILITY_MISSING",
+                                retryable=False) from e
         # Cache first: a hit answers without spending rate-limit budget or
         # calling the provider. Only misses reach the bucket and the chain.
         key = None
@@ -364,6 +378,19 @@ class Gateway:
         if not self.bucket.take(tenant_id):
             raise RateLimitError(f"tenant {tenant_id} exceeded LLM rate limit")
         attempts = self._chain(model)
+        if required_tags:
+            # Never fall back to a model that lacks a required capability
+            # (e.g. a vision request silently served by the text-only mock
+            # when no real provider is configured): drop incapable
+            # attempts, and refuse outright if none remain.
+            attempts = [(p, m) for p, m in attempts
+                        if not modeltags.missing_tags(m, required_tags)]
+            if not attempts:
+                raise ProviderError(
+                    f"no provider in the routing chain for model '{model}'"
+                    " carries required capability tag(s): "
+                    + ", ".join(modeltags.normalize_tags(required_tags)),
+                    code="CAPABILITY_MISSING", retryable=False)
         last_err: ProviderError | None = None
         for i, (provider, mdl) in enumerate(attempts):
             try:

@@ -330,7 +330,8 @@ class _Exec:
             res = gateway().chat_structured(
                 self.tenant, messages, cfg["model"], cfg["output_schema"],
                 float(cfg.get("temperature", 0.2)),
-                int(cfg.get("max_repair_attempts", 3)))
+                int(cfg.get("max_repair_attempts", 3)),
+                required_tags=cfg.get("required_tags"))
             output = {
                 "text": res["raw_text"],
                 "structured": res["data"],
@@ -345,7 +346,8 @@ class _Exec:
             }
         else:
             res = gateway().chat(self.tenant, messages, cfg["model"],
-                                 float(cfg.get("temperature", 0.2)))
+                                 float(cfg.get("temperature", 0.2)),
+                                 required_tags=cfg.get("required_tags"))
             output = {
                 "text": res["text"],
                 "confidence": res["confidence"] if res["confidence"] is not None else 0.5,
