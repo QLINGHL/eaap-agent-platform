@@ -46,12 +46,75 @@ def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> flo
     return round(prompt_tokens / 1000 * pin + completion_tokens / 1000 * pout, 6)
 
 
+# Stopwords / rubric instruction words excluded from the mock judge's
+# keyword-coverage score (FR-903): they describe *how* to answer, not the
+# facts a good answer must contain.
+_JUDGE_STOPWORDS = frozenset(
+    "a an the and or of to in on for with by at from as is are was were be "
+    "been it its this that these those i you he she we they".split())
+_JUDGE_INSTRUCTION_WORDS = frozenset(
+    "answer answers response responses output rubric evaluate evaluation "
+    "judge score must should shall will would mention mentions mentioned "
+    "include includes included contain contains contained state states "
+    "stated explain explains describe describes provide provides give gives "
+    "correct correctly accurate accurately clear clearly complete "
+    "completely relevant quality good well".split())
+
+
+def _judge_terms(text: str) -> set[str]:
+    """Content terms for mock-judge scoring: latin words/numbers plus
+    individual CJK characters (no word segmentation offline)."""
+    tokens = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", text.lower())
+    return {t for t in tokens if t not in _JUDGE_STOPWORDS}
+
+
+def _mock_judge_reply(prompt: str) -> tuple[str, float]:
+    """Deterministic LLM-as-judge verdict for the mock provider (FR-903).
+
+    The eval center sends delimited RUBRIC / REFERENCE / CANDIDATE sections.
+    With a reference answer the score is the fraction of its content terms
+    the candidate covers (recall: extra correct detail is not penalised);
+    without one it is the fraction of the rubric's content terms (minus
+    instruction words like "mention") present in the candidate. This is a
+    keyword-coverage stand-in so evals run offline and reproducibly — a
+    real provider judges meaning instead. Returns (JSON text, score).
+    """
+    def section(name: str) -> str:
+        m = re.search(rf"<<<{name}>>>(.*?)<<<END_{name}>>>", prompt, re.S)
+        return m.group(1).strip() if m else ""
+
+    rubric, reference, candidate = (section("RUBRIC"), section("REFERENCE"),
+                                    section("CANDIDATE"))
+    candidate_terms = _judge_terms(candidate)
+    reference_terms = _judge_terms(reference)
+    if reference_terms:
+        target, basis = reference_terms, "reference"
+    else:
+        target = _judge_terms(rubric) - _JUDGE_INSTRUCTION_WORDS
+        basis = "rubric"
+    if not target:
+        score, reason = 0.0, ("mock judge: no scoreable reference/rubric "
+                              "terms, scoring 0")
+    else:
+        matched = target & candidate_terms
+        missing = sorted(target - candidate_terms)
+        score = round(len(matched) / len(target), 4)
+        reason = (f"mock judge: candidate covers {len(matched)}/{len(target)} "
+                  f"{basis} terms")
+        if missing:
+            reason += "; missing: " + ", ".join(missing[:8])
+    return json.dumps({"score": score, "reason": reason}), score
+
+
 class MockProvider:
     """Deterministic offline provider. Same input → same output.
 
     Conventions used by the demos:
     - If the prompt contains a non-empty 'SOURCES:' section, the answer is
       grounded in the first source passage and confidence is high (0.92).
+    - An 'LLM_JUDGE_EVALUATION' prompt (FR-903 eval judge) gets a
+      deterministic JSON score/reason from keyword coverage, so judge
+      evals are reproducible offline.
     - Otherwise the answer is generic and confidence is low (0.30), which is
       what routes the demo contract agent to human review.
     - Model name 'mock-fail' always raises, to exercise the fallback chain.
@@ -73,7 +136,9 @@ class MockProvider:
         question = qm.group(1).strip().split("\n")[0] if qm else None
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
 
-        if sources:
+        if "LLM_JUDGE_EVALUATION" in prompt:
+            text, confidence = _mock_judge_reply(prompt)
+        elif sources:
             first = sources.split("\n")[0][:400]
             text = (f"Based on the retrieved sources: {first} "
                     f"(Answering: {question})")

@@ -44,7 +44,7 @@ curl -X POST localhost:8077/v1/agents/<agent_id>/runs \
 Tests and live smoke test:
 
 ```bash
-.venv/bin/python -m pytest tests/ -q   # 144 tests
+.venv/bin/python -m pytest tests/ -q   # 155 tests
 bash smoke_test.sh                     # real uvicorn + curl, writes smoke_output.txt
 ```
 
@@ -65,7 +65,7 @@ app/
                 required_tags checks at publish and gateway routing
   tools.py      Tool registry: JSON-Schema arg validation, redacted audit
   knowledge.py  KB ingestion, chunking, hybrid retrieval (vector + BM25, RRF)
-  evals.py      Datasets, rule evaluators, batch re-runs, version comparison
+  evals.py      Datasets, rule + LLM-judge evaluators, batch re-runs, comparison
   guard.py      Prompt-injection pattern guard (extra, cf. FR-1006)
   db.py         SQLite persistence (PRD §6.3 tables) + hash-chained audit log
   expr.py       Sandboxed expression language + {{template}} rendering
@@ -118,7 +118,14 @@ citations (`[DocName#chunk]`), supports a relevance floor, and is hard
 scoped by tenant.
 
 **Evals.** Datasets of cases with rule evaluators (`contains`,
-`not_contains`, `regex`, `json_schema`) are re-run in batch against any
+`not_contains`, `regex`, `json_schema`) or an LLM-as-judge evaluator
+(FR-903: `{"type": "llm_judge", "rubric": ..., "reference": ...,
+"threshold": 0.7, "model": ...}` — a gateway model scores the answer
+0–1 with a reason, at/above threshold passes, the case `expected` is the
+reference fallback, and a bad config / judge error / invalid verdict
+fails that case with the reason recorded instead of aborting the batch;
+the mock provider scores deterministically by keyword coverage so judge
+evals run offline) are re-run in batch against any
 published agent version; reports include pass rate, average latency and
 token cost, and two eval runs can be diffed (metric deltas + per-case pass
 flips). Passing both eval run ids to publish turns the diff into a
@@ -218,7 +225,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-804 feedback → dataset | Roadmap | |
 | FR-901 trace | Implemented | run → node → llm/tool, tokens, latency, cost |
 | FR-902 datasets | Implemented | Stored, versioned field, JSONL import |
-| FR-903 evaluators | Partial | Rule evaluators done; LLM-as-judge / human labels Roadmap |
+| FR-903 evaluators | Partial | Rule evaluators + LLM-as-judge (`llm_judge`: rubric + optional reference, 0–1 score with reason, threshold default 0.7, mock provider deterministic offline, invalid verdict/judge error fails the case not the batch); human labels Roadmap |
 | FR-904 batch re-runs | Implemented | Synchronous batch over any version |
 | FR-905 version comparison | Implemented | Metric deltas + per-case flips |
 | FR-906 regression gate | Implemented | `POST /v1/agents/{id}/publish` takes optional `baseline_eval_id` + `candidate_eval_id` + `max_pass_rate_drop` (default 0.05): publish is refused (422 `REGRESSION_GATE`, audit `agent.publish_blocked`) when pass rate drops more than the threshold or any previously passing case now fails; without gate fields behaviour is unchanged |
