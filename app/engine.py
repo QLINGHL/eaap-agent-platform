@@ -14,6 +14,10 @@ graph DSL.
   node pauses again). Single-stepping is still Roadmap.
 - loop nodes implement controlled iteration; parallel nodes run branch
   chains concurrently and join.
+- Model canary (FR-308): an llm node may declare
+  canary={model, percent}; a deterministic tenant+run hash routes that
+  percent of runs to the canary model, the route is recorded in the
+  node output and a llm.canary_routed trace event.
 """
 import copy
 import json
@@ -27,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from . import budgets, config, db, knowledge, tools as tools_mod
+from . import budgets, canary, config, db, knowledge, tools as tools_mod
 from . import webhooks
 from .expr import ExprError, evaluate, render
 from .guard import scan
@@ -323,12 +327,23 @@ class _Exec:
                              "content": str(render(cfg["system"], ctx))})
         messages.append({"role": "user",
                          "content": str(render(cfg["prompt"], ctx))})
+        # FR-308: deterministic tenant+run canary split. No canary
+        # declared -> primary model, output unchanged. Declared -> the
+        # route is emitted as a trace event before the call (so even a
+        # failed call shows which model was attempted) and recorded in
+        # the node output below.
+        routing = canary.route(self.tenant, self.run_id, cfg["model"],
+                               cfg.get("canary"))
+        model = routing["selected_model"]
+        if cfg.get("canary") is not None:
+            emit(self.run_id, "llm.canary_routed",
+                 {"node_id": node["id"], **routing})
         if isinstance(cfg.get("output_schema"), dict):
             # FR-306: structured output — validate the reply against the
             # schema and auto-repair (feed errors back, retry) up to
             # max_repair_attempts times before giving up with valid=False.
             res = gateway().chat_structured(
-                self.tenant, messages, cfg["model"], cfg["output_schema"],
+                self.tenant, messages, model, cfg["output_schema"],
                 float(cfg.get("temperature", 0.2)),
                 int(cfg.get("max_repair_attempts", 3)),
                 required_tags=cfg.get("required_tags"))
@@ -345,7 +360,7 @@ class _Exec:
                 "usage": res["usage"], "cost": res["cost"],
             }
         else:
-            res = gateway().chat(self.tenant, messages, cfg["model"],
+            res = gateway().chat(self.tenant, messages, model,
                                  float(cfg.get("temperature", 0.2)),
                                  required_tags=cfg.get("required_tags"))
             output = {
@@ -355,6 +370,11 @@ class _Exec:
                 "fallback_used": res["fallback_used"],
                 "usage": res["usage"], "cost": res["cost"],
             }
+        if cfg.get("canary") is not None:
+            # FR-308 trace marking: which route this run took. "model"
+            # above is the model that actually served (fallback may
+            # differ); selected_model is the canary decision.
+            output["canary"] = routing
         warnings = scan(output["text"])
         if warnings:
             output["injection_warnings"] = warnings

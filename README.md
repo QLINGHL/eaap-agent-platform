@@ -63,6 +63,8 @@ app/
                 bucket rate limit, token counting + cost estimation
   modeltags.py  Model capability tags (FR-302): registry + env override,
                 required_tags checks at publish and gateway routing
+  canary.py     Model canary (FR-308): deterministic tenant+run hash split
+                to a canary model, percent/registration/tag validation
   tools.py      Tool registry: JSON-Schema arg validation, redacted audit
   knowledge.py  KB ingestion, chunking, hybrid retrieval (vector + BM25, RRF)
   evals.py      Datasets, rule + LLM-judge evaluators, batch re-runs, comparison
@@ -110,6 +112,19 @@ when the node's model lacks a required tag, gateway routing refuses again
 at call time (`CAPABILITY_MISSING`, naming the missing tags), and fallback
 never silently downgrades to a model without the capability. Nodes that
 declare nothing behave exactly as before.
+
+**Model canary (FR-308).** An `llm` node may declare
+`canary: {"model": "gpt-4o", "percent": 10}` next to its primary
+`model`: that percent of runs are served by the canary model instead,
+split by a deterministic hash of tenant + run id (never random, so a
+run keeps its route across retries and crash-resume; 0% never routes
+to the canary, 100% always does, fractional percents resolve to
+0.01%). The canary model must be registered (built-in table or
+`EAAP_MODEL_TAGS`) and carry the node's `required_tags`, or publishing
+is refused. Each routed execution is marked in the trace: a
+`llm.canary_routed` event plus a `canary` block in the node output
+(route, selected/primary/canary model, percent, bucket), so canary
+and primary runs can be compared before promoting the new model.
 
 **Knowledge.** Documents are chunked with overlap and embedded with a
 deterministic hashed bag-of-words embedder (offline; swappable). Retrieval
@@ -201,7 +216,7 @@ PRD-grade hardening pending · **Roadmap** = designed, not built here.
 | FR-305 semantic cache | Implemented | In-memory LRU (normalized-prompt key, tenant-scoped, TTL optional) + hit/miss stats via GET /v1/gateway/cache/stats; env EAAP_CACHE_MAX_SIZE / EAAP_CACHE_TTL_SEC |
 | FR-306 structured output | Implemented | `Gateway.chat_structured`: schema validation + auto-repair (errors fed back, max 3 repairs); llm nodes take optional `output_schema` / `max_repair_attempts` config |
 | FR-307 credential handling | Partial | API keys stored hashed; provider keys via env, never logged |
-| FR-308 model canary | Roadmap | |
+| FR-308 model canary | Partial | llm nodes declare `canary: {model, percent}` (`app/canary.py`): deterministic tenant+run hash split (0% never, 100% always, 0.01% granularity, stable across retries/resume), percent out of [0, 100] / unknown keys / unregistered canary model rejected at publish, canary must carry the node's `required_tags`; route marked in trace (`llm.canary_routed` event + `canary` block in node output with route/selected model/bucket); per-tenant percent overrides and automatic rollback on error-rate Roadmap |
 | FR-401 tool registry | Implemented | Builtins; custom tools register in code |
 | FR-402 OpenAPI import | Roadmap | |
 | FR-403 MCP client | Roadmap | |

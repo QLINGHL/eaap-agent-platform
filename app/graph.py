@@ -8,7 +8,7 @@ Cycle rule: a cycle is legal only if it passes through a `loop` node
 """
 import ast
 
-from . import modeltags
+from . import canary, modeltags
 
 NODE_TYPES = {
     "start", "end", "llm", "knowledge_retrieval", "tool", "condition",
@@ -131,6 +131,7 @@ def validate_graph(spec) -> list[str]:
             # tags, and the node's model must actually carry all of them —
             # a vision node pinned to a text-only model cannot publish.
             required_tags = cfg.get("required_tags")
+            tag_errors = []
             if required_tags is not None:
                 tag_errors = modeltags.validate_tags(
                     required_tags,
@@ -144,6 +145,23 @@ def validate_graph(spec) -> list[str]:
                             f"node '{n['id']}' (llm): model '{model}' is"
                             " missing required capability tag(s): "
                             + ", ".join(missing))
+            # FR-308: optional canary {model, percent} — percent must be
+            # in [0, 100], the canary model must be registered, and it
+            # must carry the node's required_tags too (a canary route
+            # is still this node serving the run).
+            canary_cfg = cfg.get("canary")
+            if canary_cfg is not None:
+                canary_errors = canary.validate_canary(
+                    canary_cfg, where=f"node '{n['id']}' (llm) canary")
+                errors.extend(canary_errors)
+                if not canary_errors and required_tags and not tag_errors:
+                    missing = modeltags.missing_tags(
+                        canary_cfg["model"], required_tags)
+                    if missing:
+                        errors.append(
+                            f"node '{n['id']}' (llm): canary model"
+                            f" '{canary_cfg['model']}' is missing required"
+                            " capability tag(s): " + ", ".join(missing))
         if ntype == "loop":
             _check_expr(cfg.get("condition", ""), n["id"], errors)
             mi = cfg.get("max_iterations")
